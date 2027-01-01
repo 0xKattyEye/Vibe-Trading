@@ -134,6 +134,79 @@ def test_bars_to_frame_all_malformed_returns_none() -> None:
     assert _bars_to_frame([{"bad": 1}, "x"], "2024-01-01", "2024-01-31") is None
 
 
+def _bar(day: object, **overrides: object) -> dict:
+    row: dict[str, object] = {
+        "d": day,
+        "o": "10.0",
+        "h": "11.0",
+        "l": "9.5",
+        "c": "10.5",
+        "v": "1000",
+    }
+    row.update(overrides)
+    return row
+
+
+def test_bars_to_frame_skips_unparseable_dates() -> None:
+    bars = [
+        _bar("2024-01-02"),
+        _bar("not-a-date"),
+        _bar(""),
+        _bar(True),
+        _bar("2024-01-03", o="10.5", h="12.0", l="10.0", c="11.5", v="2000"),
+    ]
+    df = _bars_to_frame(bars, "2024-01-01", "2024-01-31")
+    assert df is not None
+    assert_loader_contract(df, context="sina unparseable dates")
+    assert list(df.index) == [pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03")]
+
+
+@pytest.mark.parametrize(
+    "bad_bar",
+    [
+        _bar("2024-01-03", h="inf"),
+        _bar("2024-01-03", c="-inf"),
+        _bar("2024-01-03", o="nan"),
+        _bar("2024-01-03", v="inf"),
+        _bar("2024-01-03", v="nan"),
+        _bar("2024-01-03", v="-10"),
+        _bar("2024-01-03", o="0"),
+        _bar("2024-01-03", o=True),
+    ],
+)
+def test_bars_to_frame_drops_nonfinite_and_invalid_numeric_rows(
+    bad_bar: dict,
+) -> None:
+    bars = [_SAMPLE_BARS[0], bad_bar]
+    df = _bars_to_frame(bars, "2024-01-01", "2024-01-31")
+    assert df is not None
+    assert_loader_contract(df, context="sina sanitized rows")
+    assert list(df.index) == [pd.Timestamp("2024-01-02")]
+
+
+def test_bars_to_frame_deduplicates_dates_keeping_latest_valid_row() -> None:
+    bars = [
+        _bar("2024-01-02", c="10.5", v="1000"),
+        _bar("2024-01-02", h="11.2", c="10.8", v="1500"),
+        _bar("2024-01-02", h="inf", c="10.9", v="1600"),
+        _bar("2024-01-03", o="10.8", h="12.0", l="10.0", c="11.5", v="2000"),
+    ]
+    df = _bars_to_frame(bars, "2024-01-01", "2024-01-31")
+    assert df is not None
+    assert_loader_contract(df, context="sina dedup")
+    assert len(df) == 2
+    assert df.loc[pd.Timestamp("2024-01-02"), "close"] == pytest.approx(10.8)
+    assert df.loc[pd.Timestamp("2024-01-02"), "volume"] == pytest.approx(1500.0)
+
+
+def test_bars_to_frame_returns_none_when_all_rows_fail_sanitization() -> None:
+    bars = [
+        _bar("bad-date"),
+        _bar("2024-01-02", o="inf"),
+    ]
+    assert _bars_to_frame(bars, "2024-01-01", "2024-01-31") is None
+
+
 # ---------------------------------------------------------------------------
 # Loader behavior (HTTP mocked)
 # ---------------------------------------------------------------------------

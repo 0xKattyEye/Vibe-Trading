@@ -19,6 +19,7 @@ import logging
 import re
 from typing import Dict, List, Optional
 
+import numpy as np
 import pandas as pd
 
 from backtest.loaders._http import resolve_min_interval, throttled_get
@@ -89,10 +90,15 @@ def _bars_to_frame(bars: list, start_date: str, end_date: str) -> Optional[pd.Da
     for bar in bars:
         if not isinstance(bar, dict) or "d" not in bar:
             continue
+        raw_date = bar["d"]
+        if isinstance(raw_date, bool) or raw_date is None:
+            continue
+        if any(isinstance(bar.get(k), bool) for k in ("o", "h", "l", "c", "v")):
+            continue
         try:
             rows.append(
                 {
-                    "trade_date": bar["d"],
+                    "trade_date": raw_date,
                     "open": float(bar["o"]),
                     "high": float(bar["h"]),
                     "low": float(bar["l"]),
@@ -100,18 +106,32 @@ def _bars_to_frame(bars: list, start_date: str, end_date: str) -> Optional[pd.Da
                     "volume": float(bar["v"]),
                 }
             )
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             continue
 
     if not rows:
         return None
 
     frame = pd.DataFrame(rows)
-    frame["trade_date"] = pd.to_datetime(frame["trade_date"])
+    frame["trade_date"] = pd.to_datetime(
+        frame["trade_date"], format="mixed", errors="coerce"
+    )
+    frame = frame.dropna(subset=["trade_date"])
+    if frame.empty:
+        return None
+
     frame = frame.set_index("trade_date").sort_index()
     frame = frame[["open", "high", "low", "close", "volume"]].dropna(
-        subset=["open", "high", "low", "close"]
+        subset=["open", "high", "low", "close", "volume"]
     )
+    prices = frame[["open", "high", "low", "close"]]
+    finite_mask = np.isfinite(frame.to_numpy(dtype=float)).all(axis=1)
+    valid_mask = finite_mask & (prices > 0).all(axis=1) & (frame["volume"] >= 0)
+    frame = frame.loc[valid_mask]
+    if frame.empty:
+        return None
+
+    frame = frame[~frame.index.duplicated(keep="last")].sort_index()
     window = frame.loc[
         (frame.index >= pd.Timestamp(start_date))
         & (frame.index <= pd.Timestamp(end_date))
