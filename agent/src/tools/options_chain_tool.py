@@ -7,6 +7,7 @@ No live-execution capability is exposed by this tool.
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Optional
@@ -122,11 +123,22 @@ class OptionsChainTool(BaseTool):
                     data[side] = data[side][offset : offset + _MAX_CONTRACTS_PER_SIDE]
                 for row in data[side]:
                     bid, ask = row.get("bid"), row.get("ask")
-                    if isinstance(bid, (int, float)) and isinstance(ask, (int, float)) and 0 <= bid <= ask:
+                    if "bid" in row and not _is_finite_quote_number(bid):
+                        row["bid"] = None
+                        bid = None
+                    if "ask" in row and not _is_finite_quote_number(ask):
+                        row["ask"] = None
+                        ask = None
+                    if _is_usable_quote(bid, ask):
                         b, a = Decimal(str(bid)), Decimal(str(ask))
-                        row["mid_price"] = float((a + b) / 2)
-                        row["bid_ask_spread"] = float(a - b)
-                        row["quote_calculation_basis"] = "derived_from_returned_bid_ask; midpoint_not_execution_price"
+                        mid = float((a + b) / 2)
+                        spread = float(a - b)
+                        if math.isfinite(mid) and math.isfinite(spread):
+                            row["mid_price"] = mid
+                            row["bid_ask_spread"] = spread
+                            row["quote_calculation_basis"] = (
+                                "derived_from_returned_bid_ask; midpoint_not_execution_price"
+                            )
                 data[side + "_count"] = len(data[side])
             data["complete_expiration"] = all(
                 len(data[s]) == data.get(s + "_total", len(data[s])) for s in ("calls", "puts")
@@ -139,6 +151,24 @@ class OptionsChainTool(BaseTool):
                 data["offset"] = offset
                 data["coverage"] = "page_of_source_expiration"
         return json.dumps(result, ensure_ascii=False, allow_nan=False)
+
+
+def _is_finite_quote_number(value: Any) -> bool:
+    """Return True for a non-boolean numeric quote value representable as a finite float."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
+def _is_usable_quote(bid: Any, ask: Any) -> bool:
+    """Return True when bid and ask form a finite two-sided quote with positive ask."""
+    if not _is_finite_quote_number(bid) or not _is_finite_quote_number(ask):
+        return False
+    bid_f, ask_f = float(bid), float(ask)
+    return 0 <= bid_f <= ask_f and ask_f > 0
 
 
 def _coerce_expiration(value: Any) -> Optional[int]:

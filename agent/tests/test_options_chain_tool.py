@@ -158,3 +158,88 @@ def test_dates_and_quote_calculations_are_explicit_without_extra_source_read(sou
     assert row["mid_price"] == 3.5 and row["bid_ask_spread"] == 1
     assert "midpoint_not_execution_price" in row["quote_calculation_basis"]
     assert source.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("bid", "ask", "expected_bid", "expected_ask"),
+    [
+        (0.0, 0.0, 0.0, 0.0),
+        (False, True, None, None),
+        (True, True, None, None),
+        (1.0, float("inf"), 1.0, None),
+        (float("inf"), float("inf"), None, None),
+        (float("nan"), 2.0, None, 2.0),
+        (0.0, float("nan"), 0.0, None),
+        (4.5, 4.0, 4.5, 4.0),
+        (-0.5, 1.0, -0.5, 1.0),
+        (10**400, 1.0, None, 1.0),
+    ],
+)
+def test_unusable_quotes_skip_midpoint_and_serialize_strict_json(
+    monkeypatch, bid, ask, expected_bid, expected_ask
+):
+    gateway = Mock()
+    gateway.options_chain.return_value = {
+        "ok": True,
+        "market": "us",
+        "source": "yahoo",
+        "data": {
+            "ticker": "AAPL",
+            "expirations": [1893456000],
+            "expiration": 1893456000,
+            "underlying_price": 200.0,
+            "calls": [
+                {
+                    "contractSymbol": "AAPL300101C00200000",
+                    "strike": 200.0,
+                    "bid": bid,
+                    "ask": ask,
+                }
+            ],
+            "puts": [],
+        },
+    }
+    monkeypatch.setattr("src.data_gateway.get_gateway", lambda: gateway)
+
+    raw = OptionsChainTool().execute(ticker="AAPL", expiration=1893456000)
+    parsed = json.loads(raw)
+    json.dumps(parsed, allow_nan=False)
+    row = parsed["data"]["calls"][0]
+    assert row["bid"] == expected_bid
+    assert row["ask"] == expected_ask
+    assert "mid_price" not in row
+    assert "bid_ask_spread" not in row
+    assert "quote_calculation_basis" not in row
+
+
+def test_zero_bid_with_positive_ask_still_derives_midpoint(monkeypatch):
+    gateway = Mock()
+    gateway.options_chain.return_value = {
+        "ok": True,
+        "market": "us",
+        "source": "yahoo",
+        "data": {
+            "ticker": "AAPL",
+            "expirations": [1893456000],
+            "expiration": 1893456000,
+            "underlying_price": 200.0,
+            "calls": [
+                {
+                    "contractSymbol": "AAPL300101C00200000",
+                    "strike": 200.0,
+                    "bid": 0.0,
+                    "ask": 2.5,
+                }
+            ],
+            "puts": [],
+        },
+    }
+    monkeypatch.setattr("src.data_gateway.get_gateway", lambda: gateway)
+
+    parsed = json.loads(
+        OptionsChainTool().execute(ticker="AAPL", expiration=1893456000)
+    )
+    row = parsed["data"]["calls"][0]
+    assert row["mid_price"] == 1.25
+    assert row["bid_ask_spread"] == 2.5
+    assert "midpoint_not_execution_price" in row["quote_calculation_basis"]
